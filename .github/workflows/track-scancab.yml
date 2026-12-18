@@ -19,7 +19,7 @@ jobs:
     env:
       TZ: America/New_York   # used for the *Local columns in the logs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Check scan cab headers
         shell: pwsh
