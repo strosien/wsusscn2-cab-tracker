@@ -1,21 +1,38 @@
 # wsusscn2.cab tracker
 
-Hourly record of Microsoft's WSUS offline scan file
+A running history of Microsoft's WSUS offline scan file
 ([wsusscn2.cab](https://go.microsoft.com/fwlink/?LinkID=74689)). Microsoft publishes no
 release history for this file, so this repo builds one.
 
-A GitHub Actions job (`.github/workflows/track-scancab.yml`) runs `ScanCabTracker.ps1` every
-hour. The script sends a HEAD request (it does not download the file) and records the server's
-`Last-Modified`, `Content-Length` and `ETag`.
+## How it works
+
+A GitHub Actions job (`.github/workflows/track-scancab.yml`) runs every 5 minutes:
+
+1. **Quick check** (`ScanCabTracker.ps1`): a HEAD request, with no download, reads the server's
+   `Last-Modified`, size, ETag and which CDN edge answered.
+2. **Full analysis** (`analyze_scancab.py`): runs only when a new modification date appears.
+   It downloads the ~700 MB cab and records hashes, the signature, Microsoft's internal build
+   date, and a list of every update in it, then diffs that list against the previous release.
+
+## Files
 
 | File | Contents |
 |---|---|
 | `modifications.csv` | One row per new file modification date/time: when Microsoft's file changed, when it was first seen, and the previous values. |
-| `checks.csv` | One row per hourly check, including failures. |
+| `releases.csv` | One row per analyzed release: SHA-256 and SHA-1, Authenticode signer and signing time, internal build date (`BuildDateUtc`), hours from build/signing to publication, package ID/version, update counts, and how many updates were added, removed, revised or newly superseded. |
+| `updates.csv` | Every classified update in the current cab: KB, title, classification, products, revision, MSRC severity, superseded flag. Overwritten each release, so git history keeps every past snapshot. |
+| `changes/<date>.csv` | Per-update differences for one release versus the previous one: `Added`, `Removed`, `Revised` (new revision number) or `NewlySuperseded`. |
+| `failures.csv` | Checks that failed, or that got an older copy from a CDN edge (`StaleEdge`). |
+| [`last-check.json`](https://github.com/strosien/wsusscn2-cab-tracker/blob/status/last-check.json) | The latest successful check. Kept on the `status` branch and overwritten every 5 minutes, so routine checks never add commits to `main`. |
 
-Notes
+## Notes
+
 - Times ending in `Z` are UTC; `*Local` columns are US Eastern.
-- The first row of `modifications.csv` is the date the file had when tracking began, not a detected release.
-- A change is recorded only when `Last-Modified` is newer than anything already logged, so a CDN edge
-  briefly serving an older copy shows as `StaleEdge` in `checks.csv` rather than a false change.
-- GitHub can start scheduled runs a few minutes late, or occasionally skip one under heavy load.
+- The first row of `modifications.csv`, and the first row of `releases.csv`, describe the file
+  as it was when tracking began on 2026-12-18. They are not detected releases, and the first
+  release has no `changes` file.
+- A change is recorded only when `Last-Modified` is newer than anything already logged, so a
+  CDN edge briefly serving an older copy can't create a false change.
+- GitHub can start scheduled runs a few minutes late, or skip some under heavy load.
+- History of every check made before the switch to 5-minute checks is in `checks.csv` in the
+  git history (removed 2026-12-18).

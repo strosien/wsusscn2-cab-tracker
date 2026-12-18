@@ -1,29 +1,37 @@
 <#
 .SYNOPSIS
-    Hourly tracker for Microsoft's WSUS offline scan file (wsusscn2.cab).
+    Quick check of Microsoft's WSUS offline scan file (wsusscn2.cab). Runs every 5 minutes.
 
 .DESCRIPTION
-    Sends a HEAD request (no download) to Microsoft's published link for wsusscn2.cab
-    and records the server's Last-Modified, Content-Length and ETag.
+    Sends a HEAD request (no download) to Microsoft's published link for wsusscn2.cab and
+    reads Last-Modified, Content-Length, ETag and which CDN edge answered.
 
-    Writes two CSV logs next to this script:
-      checks.csv         - one row per run (every check, success or failure)
-      modifications.csv  - one row each time a new file modification date/time is seen
+    Outputs (paths relative to the repo root):
+      modifications.csv   - one row each time a new file modification date/time is seen
+      failures.csv        - one row per failed check, or per stale CDN edge (older copy served)
+      $env:LAST_CHECK_FILE (default last-check.json) - the latest successful check, overwritten
+                            each run. The workflow keeps it on the 'status' branch so routine
+                            checks never add commits to main.
 
-    A modification is recorded only when Last-Modified is newer than any value already
-    in modifications.csv, so a stale CDN edge serving an older copy will not create
-    false "changes" (it is flagged as StaleEdge in checks.csv instead). A same-date
-    change in size or ETag is also recorded.
+    When a new modification is recorded and GITHUB_OUTPUT is set, writes changed=true so the
+    workflow runs the full analysis (download, hash, signature, update list diff).
+
+    A modification is recorded only when Last-Modified is newer than any value already in
+    modifications.csv, so a stale CDN edge cannot create a false change.
 #>
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$SourceUrl  = 'https://go.microsoft.com/fwlink/?LinkID=74689'
-$Root       = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ChecksLog  = Join-Path $Root 'checks.csv'
-$ModsLog    = Join-Path $Root 'modifications.csv'
-$CheckedUtc = [DateTime]::UtcNow
+$SourceUrl     = 'https://go.microsoft.com/fwlink/?LinkID=74689'
+$Root          = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ModsLog       = Join-Path $Root 'modifications.csv'
+$FailLog       = Join-Path $Root 'failures.csv'
+$LastCheckFile = if ($env:LAST_CHECK_FILE) { $env:LAST_CHECK_FILE } else { Join-Path $Root 'last-check.json' }
+$CheckedUtc    = [DateTime]::UtcNow
+
+function Format-Utc([DateTime]$d)   { $d.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+function Format-Local([DateTime]$d) { $d.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz') }
 
 function Get-ScanCabHeaders {
     param([string]$Url)
@@ -33,97 +41,113 @@ function Get-ScanCabHeaders {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $r  = Invoke-WebRequest -Method Head -UseBasicParsing -Uri $Url -TimeoutSec 60
             $sw.Stop()
-            # Windows PowerShell 5.1 returns header strings; PowerShell 7 returns string arrays.
-            $hdr = { param($n) (@($r.Headers[$n]) -join ',') }
+            # Windows PowerShell 5.1 returns header strings; PowerShell 7 returns string arrays,
+            # and puts content headers on the content object.
+            $hdr = {
+                param($n)
+                $v = @($r.Headers[$n]) -join ','
+                if (-not $v -and $r.BaseResponse.Content) {
+                    $ch = $r.BaseResponse.Content.Headers
+                    switch ($n) {
+                        'Content-Length' { $v = [string]$ch.ContentLength }
+                        'Last-Modified'  { if ($ch.LastModified) { $v = $ch.LastModified.UtcDateTime.ToString('R') } }
+                    }
+                }
+                $v
+            }
             $resolved = if ($r.BaseResponse.PSObject.Properties['ResponseUri']) { $r.BaseResponse.ResponseUri } else { $r.BaseResponse.RequestMessage.RequestUri }
-            $lenText = & $hdr 'Content-Length'
-            if (-not $lenText -and $r.BaseResponse.Content) { $lenText = $r.BaseResponse.Content.Headers.ContentLength }
-            $lmText = & $hdr 'Last-Modified'
-            if (-not $lmText -and $r.BaseResponse.Content) { $lmText = $r.BaseResponse.Content.Headers.LastModified.UtcDateTime.ToString('R') }
             return [pscustomobject]@{
                 StatusCode    = [int]$r.StatusCode
                 ResolvedUrl   = [string]$resolved
-                LastModified  = [DateTime]::Parse($lmText, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
-                ContentLength = [int64]$lenText
+                LastModified  = [DateTime]::Parse((& $hdr 'Last-Modified'), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
+                ContentLength = [int64](& $hdr 'Content-Length')
                 ETag          = & $hdr 'ETag'
+                EdgeServer    = & $hdr 'X-Served-By'
+                CacheStatus   = & $hdr 'X-Cache'
+                AgeSeconds    = & $hdr 'Age'
                 ElapsedMs     = $sw.ElapsedMilliseconds
             }
         } catch {
             $lastError = $_.Exception.Message
-            if ($attempt -eq 1) { Start-Sleep -Seconds 30 }
+            if ($attempt -eq 1) { Start-Sleep -Seconds 20 }
         }
     }
     throw $lastError
 }
 
-function Format-Utc([DateTime]$d) { $d.ToString('yyyy-MM-ddTHH:mm:ssZ') }
-function Format-Local([DateTime]$d) { $d.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz') }
-
-$check = [ordered]@{
-    CheckedUtc        = Format-Utc $CheckedUtc
-    CheckedLocal      = Format-Local $CheckedUtc
-    Result            = ''
-    StatusCode        = ''
-    LastModifiedUtc   = ''
-    ContentLength     = ''
-    ETag              = ''
-    NewModification   = 'False'
-    ElapsedMs         = ''
-    ResolvedUrl       = ''
-    Error             = ''
+function Add-Failure([string]$result, [string]$message, $h) {
+    [pscustomobject][ordered]@{
+        CheckedUtc      = Format-Utc $CheckedUtc
+        CheckedLocal    = Format-Local $CheckedUtc
+        Result          = $result
+        StatusCode      = if ($h) { $h.StatusCode } else { '' }
+        LastModifiedUtc = if ($h) { Format-Utc $h.LastModified } else { '' }
+        ContentLength   = if ($h) { $h.ContentLength } else { '' }
+        EdgeServer      = if ($h) { $h.EdgeServer } else { '' }
+        Detail          = $message -replace '[\r\n]+', ' '
+    } | Export-Csv -Path $FailLog -Append -NoTypeInformation -Encoding UTF8
 }
 
 try {
     $h = Get-ScanCabHeaders -Url $SourceUrl
-    $check.Result          = 'OK'
-    $check.StatusCode      = $h.StatusCode
-    $check.LastModifiedUtc = Format-Utc $h.LastModified
-    $check.ContentLength   = $h.ContentLength
-    $check.ETag            = $h.ETag
-    $check.ElapsedMs       = $h.ElapsedMs
-    $check.ResolvedUrl     = $h.ResolvedUrl
-
-    $mods = @()
-    if (Test-Path $ModsLog) { $mods = @(Import-Csv $ModsLog) }
-
-    $record = $false
-    $note   = ''
-    if ($mods.Count -eq 0) {
-        $record = $true
-        $note   = 'Initial observation (tracking started; not necessarily the release time)'
-    } else {
-        $last  = $mods[-1]
-        $maxLm = ($mods | ForEach-Object { [DateTime]::Parse($_.LastModifiedUtc, $null, [Globalization.DateTimeStyles]::AdjustToUniversal) } | Measure-Object -Maximum).Maximum
-        if ($h.LastModified -gt $maxLm) {
-            $record = $true
-            $note   = 'New file modification date/time'
-        } elseif ($h.LastModified -lt $maxLm) {
-            $check.Result = 'StaleEdge'
-        } elseif ($h.ContentLength -ne [int64]$last.ContentLength -or $h.ETag -ne $last.ETag) {
-            $record = $true
-            $note   = 'Same Last-Modified but size or ETag changed'
-        }
-    }
-
-    if ($record) {
-        $prev = if ($mods.Count -gt 0) { $mods[-1] } else { $null }
-        [pscustomobject][ordered]@{
-            LastModifiedUtc       = Format-Utc $h.LastModified
-            LastModifiedLocal     = Format-Local $h.LastModified
-            FirstSeenUtc          = Format-Utc $CheckedUtc
-            DetectionLagHours     = [math]::Round(($CheckedUtc - $h.LastModified).TotalHours, 2)
-            ContentLength         = $h.ContentLength
-            SizeMB                = [math]::Round($h.ContentLength / 1MB, 1)
-            ETag                  = $h.ETag
-            PreviousLastModified  = if ($prev) { $prev.LastModifiedUtc } else { '' }
-            PreviousContentLength = if ($prev) { $prev.ContentLength } else { '' }
-            Note                  = $note
-        } | Export-Csv -Path $ModsLog -Append -NoTypeInformation -Encoding UTF8
-        $check.NewModification = 'True'
-    }
 } catch {
-    $check.Result = 'Error'
-    $check.Error  = ($_.Exception.Message -replace '[\r\n]+', ' ')
+    Add-Failure 'Error' $_.Exception.Message $null
+    Write-Host "Check failed: $($_.Exception.Message)"
+    exit 0   # the failure is logged; let the workflow commit it
 }
 
-[pscustomobject]$check | Export-Csv -Path $ChecksLog -Append -NoTypeInformation -Encoding UTF8
+$mods = @()
+if (Test-Path $ModsLog) { $mods = @(Import-Csv $ModsLog) }
+
+$result = 'OK'
+$note   = ''
+if ($mods.Count -eq 0) {
+    $note = 'Initial observation (tracking started; not necessarily the release time)'
+} else {
+    $last  = $mods[-1]
+    $maxLm = ($mods | ForEach-Object { [DateTime]::Parse($_.LastModifiedUtc, $null, [Globalization.DateTimeStyles]::AdjustToUniversal) } | Measure-Object -Maximum).Maximum
+    if ($h.LastModified -gt $maxLm) {
+        $note = 'New file modification date/time'
+    } elseif ($h.LastModified -lt $maxLm) {
+        $result = 'StaleEdge'
+        Add-Failure 'StaleEdge' "Edge served an older copy than $(Format-Utc $maxLm)" $h
+    } elseif ($h.ContentLength -ne [int64]$last.ContentLength -or $h.ETag -ne $last.ETag) {
+        $note = 'Same Last-Modified but size or ETag changed'
+    }
+}
+
+$newMod = [bool]$note
+if ($newMod) {
+    $prev = if ($mods.Count -gt 0) { $mods[-1] } else { $null }
+    [pscustomobject][ordered]@{
+        LastModifiedUtc       = Format-Utc $h.LastModified
+        LastModifiedLocal     = Format-Local $h.LastModified
+        FirstSeenUtc          = Format-Utc $CheckedUtc
+        DetectionLagHours     = [math]::Round(($CheckedUtc - $h.LastModified).TotalHours, 2)
+        ContentLength         = $h.ContentLength
+        SizeMB                = [math]::Round($h.ContentLength / 1MB, 1)
+        ETag                  = $h.ETag
+        PreviousLastModified  = if ($prev) { $prev.LastModifiedUtc } else { '' }
+        PreviousContentLength = if ($prev) { $prev.ContentLength } else { '' }
+        Note                  = $note
+    } | Export-Csv -Path $ModsLog -Append -NoTypeInformation -Encoding UTF8
+}
+
+[ordered]@{
+    CheckedUtc      = Format-Utc $CheckedUtc
+    CheckedLocal    = Format-Local $CheckedUtc
+    Result          = $result
+    StatusCode      = $h.StatusCode
+    LastModifiedUtc = Format-Utc $h.LastModified
+    ContentLength   = $h.ContentLength
+    ETag            = $h.ETag
+    EdgeServer      = $h.EdgeServer
+    CacheStatus     = $h.CacheStatus
+    AgeSeconds      = $h.AgeSeconds
+    ElapsedMs       = $h.ElapsedMs
+    ResolvedUrl     = $h.ResolvedUrl
+    NewModification = $newMod
+} | ConvertTo-Json | Set-Content -Path $LastCheckFile -Encoding UTF8
+
+if ($env:GITHUB_OUTPUT) { "changed=$($newMod.ToString().ToLower())" | Add-Content -Path $env:GITHUB_OUTPUT }
+Write-Host "Result=$result LastModified=$(Format-Utc $h.LastModified) NewModification=$newMod Edge=$($h.EdgeServer)"

@@ -2,8 +2,13 @@ name: Track wsusscn2.cab
 
 on:
   schedule:
-    - cron: '7 * * * *'   # hourly at :07 (top of the hour is congested on GitHub)
+    - cron: '2-59/5 * * * *'   # every 5 minutes, offset from :00 (congested on GitHub)
   workflow_dispatch:
+    inputs:
+      force_analyze:
+        description: 'Run the full analysis (download, hash, update list) even if no new release was seen'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -12,31 +17,88 @@ concurrency:
   group: scancab-tracker
   cancel-in-progress: false
 
+env:
+  TZ: America/New_York   # used for the *Local columns
+
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    env:
-      TZ: America/New_York   # used for the *Local columns in the logs
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
     steps:
       - uses: actions/checkout@v5
 
       - name: Check scan cab headers
+        id: check
         shell: pwsh
+        env:
+          LAST_CHECK_FILE: ${{ runner.temp }}/last-check.json
         run: ./ScanCabTracker.ps1
 
-      - name: Commit logs
+      - name: Commit failures or a new modification to main
+        shell: bash
+        env:
+          CHANGED: ${{ steps.check.outputs.changed }}
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add modifications.csv
+          [ -f failures.csv ] && git add failures.csv
+          if git diff --cached --quiet; then exit 0; fi
+          now=$(date -u +%FT%TZ)
+          if [ "$CHANGED" = "true" ]; then msg="NEW wsusscn2.cab modification detected ($now)"; else msg="Check problem logged ($now)"; fi
+          git commit -m "$msg"
+          for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done
+
+      - name: Publish last successful check to the status branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f="$RUNNER_TEMP/last-check.json"
+          [ -f "$f" ] || { echo "No successful check this run"; exit 0; }
+          d="$RUNNER_TEMP/status"
+          rm -rf "$d" && mkdir -p "$d" && cp "$f" "$d/last-check.json"
+          cd "$d"
+          git init -q -b status
+          git add last-check.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Last successful check $(jq -r .CheckedUtc last-check.json)"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" status
+
+  analyze:
+    needs: check
+    if: needs.check.outputs.changed == 'true' || inputs.force_analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main   # include the commit the check job just pushed
+
+      - name: Install cab and signature tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq cabextract osslsigncode
+
+      - name: Download and analyze the cab
+        run: python3 analyze_scancab.py ${{ inputs.force_analyze && '--force' || '' }}
+
+      - name: Upload raw signature output
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: signature-output
+          path: ${{ runner.temp }}/scancab/signature.txt
+          if-no-files-found: ignore
+
+      - name: Commit analysis
         shell: bash
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add checks.csv modifications.csv
+          git add releases.csv updates.csv
+          [ -d changes ] && git add changes
           if git diff --cached --quiet; then exit 0; fi
-          now=$(date -u +%FT%TZ)
-          if tail -n1 checks.csv | grep -q '"True"'; then
-            msg="NEW wsusscn2.cab modification detected ($now)"
-          else
-            msg="Check $now"
-          fi
-          git commit -m "$msg"
-          for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done
+          lm=$(tail -n1 releases.csv | cut -d, -f1 | tr -d '"')
+          git commit -m "Analysis of wsusscn2.cab release $lm"
+          for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done

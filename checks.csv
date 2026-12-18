@@ -1,6 +1,0 @@
-﻿"CheckedUtc","CheckedLocal","Result","StatusCode","LastModifiedUtc","ContentLength","ETag","NewModification","ElapsedMs","ResolvedUrl","Error"
-"2026-12-18T21:11:45Z","2026-12-18 16:11:45 -05:00","OK","200","2026-12-15T03:05:53Z","705394480","""80bef631418cdd1:0""","True","421","https://catalog.s.download.windowsupdate.com/microsoftupdate/v6/wsusscan/wsusscn2.cab",""
-"2026-12-18T21:11:46Z","2026-12-18 16:11:46 -05:00","OK","200","2026-12-15T03:05:53Z","705394480","""80bef631418cdd1:0""","False","289","https://catalog.s.download.windowsupdate.com/microsoftupdate/v6/wsusscan/wsusscn2.cab",""
-"2026-12-18T21:12:08Z","2026-12-18 16:12:08 -05:00","OK","200","2026-12-15T03:05:53Z","705394480","""80bef631418cdd1:0""","False","409","https://catalog.s.download.windowsupdate.com/microsoftupdate/v6/wsusscan/wsusscn2.cab",""
-"2026-12-18T21:27:06Z","2026-12-18 16:27:06 -05:00","OK","200","2026-12-15T03:05:53Z","705394480","""80bef631418cdd1:0""","False","786","https://catalog.s.download.windowsupdate.com/microsoftupdate/v6/wsusscan/wsusscn2.cab",""
-"2026-12-18T21:28:29Z","2026-12-18 16:28:29 -05:00","OK","200","2026-12-15T03:05:53Z","705394480","""80bef631418cdd1:0""","False","1169","https://catalog.s.download.windowsupdate.com/microsoftupdate/v6/wsusscan/wsusscn2.cab",""
