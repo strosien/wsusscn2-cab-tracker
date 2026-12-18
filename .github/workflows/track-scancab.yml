@@ -1,0 +1,42 @@
+name: Track wsusscn2.cab
+
+on:
+  schedule:
+    - cron: '7 * * * *'   # hourly at :07 (top of the hour is congested on GitHub)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: scancab-tracker
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TZ: America/New_York   # used for the *Local columns in the logs
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check scan cab headers
+        shell: pwsh
+        run: ./ScanCabTracker.ps1
+
+      - name: Commit logs
+        shell: bash
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add checks.csv modifications.csv
+          if git diff --cached --quiet; then exit 0; fi
+          now=$(date -u +%FT%TZ)
+          if tail -n1 checks.csv | grep -q '"True"'; then
+            msg="NEW wsusscn2.cab modification detected ($now)"
+          else
+            msg="Check $now"
+          fi
+          git commit -m "$msg"
+          for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done
