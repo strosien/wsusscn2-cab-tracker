@@ -56,10 +56,12 @@ CLASSIFICATIONS = {
 }
 
 UPDATE_FIELDS = ["UpdateId", "RevisionNumber", "RevisionId", "KB", "Classification", "Products",
-                 "Title", "MsrcSeverity", "SecurityBulletin", "CreationDateUtc", "Superseded"]
+                 "Title", "MsrcSeverity", "ReleaseVersion", "SecurityBulletin", "CreationDateUtc",
+                 "Superseded"]
 
 RELEASE_FIELDS = ["LastModifiedUtc", "AnalyzedUtc", "BuildDateUtc", "BuildToPublishHours",
-                  "SignedUtc", "SignedToPublishHours", "Signer", "SignatureCheck", "Sha256", "Sha1",
+                  "SignedUtc", "SignedToPublishHours", "Signer", "SignerThumbprint", "SignatureCheck",
+                  "Sha256", "Sha1",
                   "ContentLength", "PackageId", "PackageVersion", "ProtocolVersion",
                   "MinimumClientVersion", "InnerCabs", "TotalRevisions", "ClassifiedUpdates",
                   "SupersededUpdates", "Added", "Removed", "Revised", "NewlySuperseded",
@@ -234,6 +236,11 @@ def tag(text, name):
     return html.unescape(m.group(1).strip()) if m else ""
 
 
+def attr(text, name):
+    m = re.search(rf'\b{name}="([^"]*)"', text)
+    return html.unescape(m.group(1).strip()) if m else ""
+
+
 def build_rows(updates, ext):
     log("Reading KB numbers and titles")
     title_cache = {}
@@ -261,7 +268,8 @@ def build_rows(updates, ext):
             "Classification": CLASSIFICATIONS.get(u["ClassId"], u["ClassId"]),
             "Products": ";".join(sorted(p for p in products if p)),
             "Title": title_of(u["RevisionId"]),
-            "MsrcSeverity": tag(x, "MsrcSeverity"),
+            "MsrcSeverity": attr(x, "MsrcSeverity") or tag(x, "MsrcSeverity"),
+            "ReleaseVersion": attr(x, "ReleaseVersion"),
             "SecurityBulletin": tag(x, "SecurityBulletinID"),
             "CreationDateUtc": u["CreationDateUtc"],
             "Superseded": "True" if u["Superseded"] else "False",
@@ -297,6 +305,7 @@ def main():
     ap.add_argument("--work", default=os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "scancab"))
     ap.add_argument("--cab", help="use an already-downloaded cab instead of downloading")
     ap.add_argument("--force", action="store_true", help="analyze even if this release is already in releases.csv")
+    ap.add_argument("--windows-sig", help="JSON from the workflow's Windows signature job")
     args = ap.parse_args()
 
     work = pathlib.Path(args.work)
@@ -317,6 +326,17 @@ def main():
         return
 
     signed, signer, sig_status = signature(cab)
+    thumbprint = ""
+    # Linux lacks Microsoft's root CAs, so the workflow also verifies the signature on a
+    # Windows runner and passes the result in. Trust it only if it saw the same file.
+    if args.windows_sig and os.path.exists(args.windows_sig):
+        w = json.load(open(args.windows_sig, encoding="utf-8-sig"))
+        if w.get("Sha256", "").upper() == sha256:
+            sig_status = f"{w.get('Status', '')} (Windows Authenticode)"
+            thumbprint = w.get("SignerThumbprint", "")
+            signer = signer or w.get("Signer", "")
+        else:
+            sig_status += f"; Windows check saw a different file ({w.get('Sha256', '')[:12]}...)"
     package_xml, ext, inner_count = extract_all(cab, work)
     pkg, updates = parse_package(package_xml)
     rows = build_rows(updates, ext)
@@ -351,6 +371,7 @@ def main():
         "SignedUtc": iso(signed),
         "SignedToPublishHours": hours_between(signed, lm),
         "Signer": signer,
+        "SignerThumbprint": thumbprint,
         "SignatureCheck": sig_status,
         "Sha256": sha256,
         "Sha1": sha1,
