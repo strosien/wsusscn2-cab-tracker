@@ -65,7 +65,7 @@ RELEASE_FIELDS = ["LastModifiedUtc", "AnalyzedUtc", "BuildDateUtc", "BuildToPubl
                   "ContentLength", "PackageId", "PackageVersion", "ProtocolVersion",
                   "MinimumClientVersion", "InnerCabs", "TotalRevisions", "ClassifiedUpdates",
                   "SupersededUpdates", "Added", "Removed", "Revised", "NewlySuperseded",
-                  "ChangesFile", "EdgeServer"]
+                  "ChangesReport", "ChangesCsv", "EdgeServer"]
 
 
 def log(msg):
@@ -281,22 +281,121 @@ def build_rows(updates, ext):
 def diff(prev_rows, rows):
     prev = {r["UpdateId"]: r for r in prev_rows}
     cur = {r["UpdateId"]: r for r in rows}
-    out = []
+    out = []  # (change, current-or-removed row, previous row or None)
     for uid, r in cur.items():
         p = prev.get(uid)
         if p is None:
-            out.append(("Added", r))
+            out.append(("Added", r, None))
         else:
             if p["RevisionNumber"] != r["RevisionNumber"]:
-                out.append(("Revised", r))
+                out.append(("Revised", r, p))
             if p["Superseded"] == "False" and r["Superseded"] == "True":
-                out.append(("NewlySuperseded", r))
+                out.append(("NewlySuperseded", r, p))
     for uid, p in prev.items():
         if uid not in cur:
-            out.append(("Removed", p))
-    order = {"Added": 0, "Revised": 1, "NewlySuperseded": 2, "Removed": 3}
-    out.sort(key=lambda t: (order[t[0]], t[1]["Classification"], t[1]["Title"]))
+            out.append(("Removed", p, p))
+    out.sort(key=lambda t: (CHANGE_ORDER.index(t[0]), t[1]["Classification"], t[1]["Title"]))
     return out
+
+
+CHANGE_ORDER = ["Added", "Revised", "NewlySuperseded", "Removed"]
+CHANGE_HEADINGS = {
+    "Added": "Added (new to this cab)",
+    "Revised": "Revised (new revision of an update already in the cab)",
+    "NewlySuperseded": "Newly superseded",
+    "Removed": "Removed (no longer in the cab)",
+}
+
+
+def md(s):
+    return str(s).replace("|", "\\|").replace("\n", " ")
+
+
+def write_report(path, release, prev, changes):
+    """Markdown report: new vs previous cab metadata, counts, and every changed update."""
+    lines = [f"# wsusscn2.cab release {release['LastModifiedUtc']}", ""]
+    if prev:
+        lines += [f"Changes since the previous cab ({prev['LastModifiedUtc']}).", ""]
+    else:
+        lines += ["Baseline: first cab analyzed, so there is no previous cab to compare against.", ""]
+
+    lines += ["## Cab metadata", "", "| | This cab | Previous cab |", "|---|---|---|"]
+    meta = [
+        ("Server Last-Modified (UTC)", "LastModifiedUtc"),
+        ("Microsoft build date (UTC)", "BuildDateUtc"),
+        ("Signed (UTC)", "SignedUtc"),
+        ("Build to publish (hours)", "BuildToPublishHours"),
+        ("Signature check", "SignatureCheck"),
+        ("Signer certificate thumbprint", "SignerThumbprint"),
+        ("SHA-256", "Sha256"),
+        ("SHA-1", "Sha1"),
+        ("Size (bytes)", "ContentLength"),
+        ("Package ID", "PackageId"),
+        ("Package / protocol version", None),
+        ("Minimum client version", "MinimumClientVersion"),
+        ("Inner cabs", "InnerCabs"),
+        ("Update revisions (all)", "TotalRevisions"),
+        ("Classified updates", "ClassifiedUpdates"),
+        ("Superseded updates", "SupersededUpdates"),
+    ]
+    for label, key in meta:
+        if key is None:
+            cur_v = f"{release['PackageVersion']} / {release['ProtocolVersion']}"
+            prev_v = f"{prev.get('PackageVersion', '')} / {prev.get('ProtocolVersion', '')}" if prev else ""
+        else:
+            cur_v, prev_v = release.get(key, ""), (prev.get(key, "") if prev else "")
+        if key in ("Sha256", "Sha1", "PackageId", "SignerThumbprint"):
+            cur_v, prev_v = (f"`{v}`" if v else "" for v in (cur_v, prev_v))
+        lines.append(f"| {label} | {md(cur_v)} | {md(prev_v)} |")
+    lines.append("")
+
+    if changes is not None:
+        counts = {k: sum(1 for c in changes if c[0] == k) for k in CHANGE_ORDER}
+        lines += ["## Summary", "", "| Change | Updates |", "|---|---|"]
+        lines += [f"| {CHANGE_HEADINGS[k]} | {counts[k]} |" for k in CHANGE_ORDER]
+        lines += ["", f"Full detail, including update IDs: [{path.stem}.csv]({path.stem}.csv)", ""]
+        for k in CHANGE_ORDER:
+            items = [c for c in changes if c[0] == k]
+            if not items:
+                continue
+            lines += [f"## {CHANGE_HEADINGS[k]} ({len(items)})", ""]
+            rev_col = " Revision |" if k == "Revised" else ""
+            lines += [f"| KB | Title | Classification | Severity | Products |{rev_col}",
+                      "|---|---|---|---|---|" + ("---|" if rev_col else "")]
+            for _, r, p in items:
+                rev = f" {p['RevisionNumber']} → {r['RevisionNumber']} |" if k == "Revised" else ""
+                lines.append(f"| {md(r['KB'])} | {md(r['Title'])} | {md(r['Classification'])} | "
+                             f"{md(r.get('MsrcSeverity', ''))} | {md(r['Products'])} |{rev}")
+            lines.append("")
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def snapshot_from_git(last_modified):
+    """updates.csv as committed by the analysis of an earlier release, or None."""
+    try:
+        sha = run(["git", "-C", str(ROOT), "log", "-1", "--format=%H",
+                   f"--grep=Analysis of wsusscn2.cab release {last_modified}"]).stdout.strip()
+        if not sha:
+            return None
+        text = run(["git", "-C", str(ROOT), "show", f"{sha}:updates.csv"]).stdout
+        return list(csv.DictReader(text.lstrip("\ufeff").splitlines()))
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+
+
+def write_changelog(releases):
+    lines = ["# wsusscn2.cab release log", "",
+             "Newest first. Each release links to its change report (metadata compared with the "
+             "previous cab, plus every update added, revised, newly superseded or removed).", "",
+             "| Released (Last-Modified, UTC) | Microsoft build (UTC) | Classified updates | Added | Revised | Newly superseded | Removed | Report |",
+             "|---|---|---|---|---|---|---|---|"]
+    for r in reversed(releases):
+        report = r.get("ChangesReport", "")
+        link = f"[report]({report})" if report else ""
+        lines.append(f"| {r['LastModifiedUtc']} | {r.get('BuildDateUtc', '')} | {r.get('ClassifiedUpdates', '')} | "
+                     f"{r.get('Added', '')} | {r.get('Revised', '')} | {r.get('NewlySuperseded', '')} | "
+                     f"{r.get('Removed', '')} | {link} |")
+    (ROOT / "CHANGELOG.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 # ---------------------------------------------------------------- main
@@ -343,18 +442,25 @@ def main():
 
     updates_path = ROOT / "updates.csv"
     prev_rows = list(csv.DictReader(open(updates_path, encoding="utf-8-sig"))) if updates_path.exists() else None
-    changes_file, counts = "", {}
+    earlier = [r for r in releases if r["LastModifiedUtc"] != iso(lm)]
+    if len(earlier) < len(releases):
+        # Re-analyzing a release already recorded: updates.csv is this release's own snapshot,
+        # so compare with the previous release's snapshot from git history instead.
+        prev_rows = snapshot_from_git(earlier[-1]["LastModifiedUtc"]) if earlier else None
+    stamp = f"{lm.astimezone(dt.timezone.utc):%Y-%m-%dT%H%M%SZ}"
+    changes_dir = ROOT / "changes"
+    changes_dir.mkdir(exist_ok=True)
+    changes, counts, changes_csv = None, {}, ""
     if prev_rows is not None:
         changes = diff(prev_rows, rows)
-        counts = {k: sum(1 for c, _ in changes if c == k) for k in ("Added", "Removed", "Revised", "NewlySuperseded")}
-        changes_dir = ROOT / "changes"
-        changes_dir.mkdir(exist_ok=True)
-        changes_file = f"changes/{lm.astimezone(dt.timezone.utc):%Y-%m-%dT%H%M%SZ}.csv"
-        with open(ROOT / changes_file, "w", newline="", encoding="utf-8") as f:
+        counts = {k: sum(1 for c in changes if c[0] == k) for k in CHANGE_ORDER}
+        changes_csv = f"changes/{stamp}.csv"
+        with open(ROOT / changes_csv, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
-            w.writerow(["Change"] + UPDATE_FIELDS)
-            for change, r in changes:
-                w.writerow([change] + [r.get(k, "") for k in UPDATE_FIELDS])
+            w.writerow(["Change", "PreviousRevisionNumber"] + UPDATE_FIELDS)
+            for change, r, p in changes:
+                prev_rev = p["RevisionNumber"] if p and change == "Revised" else ""
+                w.writerow([change, prev_rev] + [r.get(k, "") for k in UPDATE_FIELDS])
         log(f"Changes vs previous snapshot: {counts}")
 
     with open(updates_path, "w", newline="", encoding="utf-8") as f:
@@ -388,15 +494,26 @@ def main():
         "Removed": counts.get("Removed", ""),
         "Revised": counts.get("Revised", ""),
         "NewlySuperseded": counts.get("NewlySuperseded", ""),
-        "ChangesFile": changes_file,
+        "ChangesReport": f"changes/{stamp}.md",
+        "ChangesCsv": changes_csv,
         "EdgeServer": headers.get("x-served-by", ""),
     }
-    new_file = not releases_path.exists()
-    with open(releases_path, "a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=RELEASE_FIELDS)
-        if new_file:
-            w.writeheader()
-        w.writerow(release)
+    # Compare against the latest earlier release (a forced re-run of the same release
+    # replaces its row instead of comparing the cab with itself).
+    releases = [r for r in releases if r["LastModifiedUtc"] != release["LastModifiedUtc"]]
+    prev_release = releases[-1] if releases else None
+    write_report(ROOT / release["ChangesReport"], release, prev_release, changes)
+
+    releases.append(release)
+    # Rewrite the whole file so older rows pick up any new columns.
+    with open(releases_path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=RELEASE_FIELDS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(releases)
+    write_changelog(releases)
+
+    summary = ", ".join(f"{counts[k]} {k.lower()}" for k in CHANGE_ORDER) if counts else "baseline"
+    (pathlib.Path(args.work) / "summary.txt").write_text(summary, encoding="utf-8")
     log("Release: " + json.dumps(release))
 
 

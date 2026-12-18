@@ -103,7 +103,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: main   # include the commit the check job just pushed
+          ref: main        # include the commit the check job just pushed
+          fetch-depth: 0   # history holds earlier updates.csv snapshots
 
       - name: Install cab and signature tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq cabextract osslsigncode
@@ -134,9 +135,9 @@ jobs:
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add releases.csv updates.csv
-          [ -d changes ] && git add changes
+          git add releases.csv updates.csv CHANGELOG.md changes
           if git diff --cached --quiet; then exit 0; fi
           lm=$(tail -n1 releases.csv | cut -d, -f1 | tr -d '"')
-          git commit -m "Analysis of wsusscn2.cab release $lm"
+          summary=$(cat "$RUNNER_TEMP/scancab/summary.txt" 2>/dev/null || true)
+          git commit -m "Analysis of wsusscn2.cab release $lm" -m "${summary}"
           for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done

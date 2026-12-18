@@ -21,7 +21,9 @@ A GitHub Actions job (`.github/workflows/track-scancab.yml`) runs every 5 minute
 | `modifications.csv` | One row per new file modification date/time: when Microsoft's file changed, when it was first seen, and the previous values. |
 | `releases.csv` | One row per analyzed release: SHA-256 and SHA-1, Authenticode signer, certificate thumbprint, signing time and Windows verification result, internal build date (`BuildDateUtc`), hours from build/signing to publication, package ID/version, update counts, and how many updates were added, removed, revised or newly superseded. |
 | `updates.csv` | Every classified update in the current cab: KB, title, classification, products, revision, MSRC severity, OS build number (`ReleaseVersion`), superseded flag. Overwritten each release, so git history keeps every past snapshot. |
-| `changes/<date>.csv` | Per-update differences for one release versus the previous one: `Added`, `Removed`, `Revised` (new revision number) or `NewlySuperseded`. |
+| [`CHANGELOG.md`](CHANGELOG.md) | **Start here.** Every release, newest first, with change counts and a link to its report. |
+| `changes/<date>.md` | Change report for one release: its metadata (dates, hashes, signature, package ID, counts) side by side with the previous cab's, then every update added, revised, newly superseded or removed, by KB, title, classification, severity and product. |
+| `changes/<date>.csv` | The same per-update differences as CSV, with update IDs and the previous revision number. |
 | `failures.csv` | Checks that failed, or that got an older copy from a CDN edge (`StaleEdge`). |
 | [`last-check.json`](https://github.com/strosien/wsusscn2-cab-tracker/blob/status/last-check.json) | The latest successful check. Kept on the `status` branch and overwritten every 5 minutes, so routine checks never add commits to `main`. |
 
