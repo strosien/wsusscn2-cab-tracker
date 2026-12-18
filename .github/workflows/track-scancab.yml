@@ -29,6 +29,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Restore previous status
+        shell: bash
+        run: |
+          git fetch -q --depth 1 origin status 2>/dev/null \
+            && git show FETCH_HEAD:last-check.json > "$RUNNER_TEMP/last-check.json" \
+            || echo "No previous status"
+
       - name: Check scan cab headers
         id: check
         shell: pwsh
@@ -51,20 +58,20 @@ jobs:
           git commit -m "$msg"
           for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done
 
-      - name: Publish last successful check to the status branch
+      - name: Publish this check's status to the status branch
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           f="$RUNNER_TEMP/last-check.json"
-          [ -f "$f" ] || { echo "No successful check this run"; exit 0; }
+          [ -f "$f" ] || { echo "No status written"; exit 0; }
           d="$RUNNER_TEMP/status"
           rm -rf "$d" && mkdir -p "$d" && cp "$f" "$d/last-check.json"
           cd "$d"
           git init -q -b status
           git add last-check.json
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "Last successful check $(jq -r .CheckedUtc last-check.json)"
+            commit -q -m "Check $(jq -r .CheckedUtc last-check.json) success=$(jq -r .Success last-check.json)"
           git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" status
 
   signature:

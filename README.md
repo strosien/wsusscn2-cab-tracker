@@ -25,7 +25,7 @@ A GitHub Actions job (`.github/workflows/track-scancab.yml`) runs every 5 minute
 | `changes/<date>.md` | Change report for one release: its metadata (dates, hashes, signature, package ID, counts) side by side with the previous cab's, then every update added, revised, newly superseded or removed, by KB, title, classification, severity and product. |
 | `changes/<date>.csv` | The same per-update differences as CSV, with update IDs and the previous revision number. |
 | `failures.csv` | Checks that failed, or that got an older copy from a CDN edge (`StaleEdge`). |
-| [`last-check.json`](https://github.com/strosien/wsusscn2-cab-tracker/blob/status/last-check.json) | The latest successful check. Kept on the `status` branch and overwritten every 5 minutes, so routine checks never add commits to `main`. |
+| [`last-check.json`](https://github.com/strosien/wsusscn2-cab-tracker/blob/status/last-check.json) | The most recent check: `Success` (true/false), `Result`, `Error`, and `LastSuccessUtc` (when a check last succeeded). On a failed check the file details are the last known values. Kept on the `status` branch and overwritten every 5 minutes, so routine checks never add commits to `main`. |
 
 ## Notes
 

@@ -88,11 +88,37 @@ function Add-Failure([string]$result, [string]$message, $h) {
     } | Export-Csv -Path $FailLog -Append -NoTypeInformation -Encoding UTF8
 }
 
+# The previous status (the workflow restores it from the status branch) supplies
+# LastSuccessUtc and the last known file details when this check fails.
+$prevStatus = $null
+if (Test-Path $LastCheckFile) {
+    try { $prevStatus = Get-Content $LastCheckFile -Raw | ConvertFrom-Json } catch { }
+}
+
 try {
     $h = Get-ScanCabHeaders -Url $SourceUrl
 } catch {
-    Add-Failure 'Error' $_.Exception.Message $null
-    Write-Host "Check failed: $($_.Exception.Message)"
+    $msg = $_.Exception.Message -replace '[\r\n]+', ' '
+    Add-Failure 'Error' $msg $null
+    $lastSuccess = ''
+    if ($prevStatus) {
+        $lastSuccess = if ($prevStatus.PSObject.Properties['LastSuccessUtc']) { $prevStatus.LastSuccessUtc }
+                       else { $prevStatus.CheckedUtc }   # older format: only successes were written
+    }
+    [ordered]@{
+        Success         = $false
+        CheckedUtc      = Format-Utc $CheckedUtc
+        CheckedLocal    = Format-Local $CheckedUtc
+        Result          = 'Error'
+        Error           = $msg
+        LastSuccessUtc  = $lastSuccess
+        # Last known file details, from the last successful check
+        LastModifiedUtc = if ($prevStatus) { $prevStatus.LastModifiedUtc } else { '' }
+        ContentLength   = if ($prevStatus) { $prevStatus.ContentLength } else { '' }
+        ETag            = if ($prevStatus) { $prevStatus.ETag } else { '' }
+    } | ConvertTo-Json | Set-Content -Path $LastCheckFile -Encoding UTF8
+    if ($env:GITHUB_OUTPUT) { 'changed=false' | Add-Content -Path $env:GITHUB_OUTPUT }
+    Write-Host "Check failed: $msg"
     exit 0   # the failure is logged; let the workflow commit it
 }
 
@@ -134,9 +160,12 @@ if ($newMod) {
 }
 
 [ordered]@{
+    Success         = $true
     CheckedUtc      = Format-Utc $CheckedUtc
     CheckedLocal    = Format-Local $CheckedUtc
     Result          = $result
+    Error           = ''
+    LastSuccessUtc  = Format-Utc $CheckedUtc
     StatusCode      = $h.StatusCode
     LastModifiedUtc = Format-Utc $h.LastModified
     ContentLength   = $h.ContentLength
