@@ -1,0 +1,18 @@
+{
+  "Success": true,
+  "CheckedUtc": "2026-12-26T23:35:26Z",
+  "CheckedLocal": "2026-12-26 18:35:26 -05:00",
+  "Result": "OK",
+  "Error": "",
+  "LastSuccessUtc": "2026-12-26T23:35:26Z",
+  "StatusCode": 200,
+  "LastModifiedUtc": "2026-12-15T03:05:53Z",
+  "ContentLength": 705394480,
+  "ETag": "\"80bef631418cdd1:0\"",
+  "EdgeServer": "cache-sjc1000126-SJC",
+  "CacheStatus": "HIT",
+  "AgeSeconds": "252",
+  "ElapsedMs": 374,
+  "ResolvedUrl": "https://catalog.s.download.windowsupdate.com/microsoftupdate/v6/wsusscan/wsusscn2.cab",
+  "NewModification": false
+}
