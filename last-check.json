@@ -1,0 +1,18 @@
+{
+  "Success": true,
+  "CheckedUtc": "2027-01-02T15:53:57Z",
+  "CheckedLocal": "2027-01-02 10:53:57 -05:00",
+  "Result": "OK",
+  "Error": "",
+  "LastSuccessUtc": "2027-01-02T15:53:57Z",
+  "StatusCode": 200,
+  "LastModifiedUtc": "2026-12-15T03:05:53Z",
+  "ContentLength": 705394480,
+  "ETag": "\"80bef631418cdd1:0\"",
+  "EdgeServer": "cache-bfi-krnt7300046-BFI",
+  "CacheStatus": "HIT",
+  "AgeSeconds": "63",
+  "ElapsedMs": 462,
+  "ResolvedUrl": "https://catalog.s.download.windowsupdate.com/microsoftupdate/v6/wsusscan/wsusscn2.cab",
+  "NewModification": false
+}
